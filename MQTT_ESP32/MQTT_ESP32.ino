@@ -2,12 +2,22 @@
 #include <WiFiManager.h>
 #include <PubSubClient.h>
 #include <Wire.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 
-// 1. CẤU HÌNH EMQX PUBLIC BROKER
+// 1. CẤU HÌNH SUPABASE (Đã thêm đuôi sensor_logs)
+const char* SUPABASE_URL = "https://yfyhhrybongqvkkyujlm.supabase.co/rest/v1/sensor_logs";
+const char* SUPABASE_CONTROL_URL = "https://yfyhhrybongqvkkyujlm.supabase.co/rest/v1/control_logs";
+const char* SUPABASE_KEY = "sb_publishable_Ae7uqvr5WQiK-3ZQjqhRVw_6lPDA91P";
+
+unsigned long lastDbSave = 0;
+const unsigned long dbInterval = 30000; // 30 giây lưu lên Database 1 lần
+
+// 2. CẤU HÌNH EMQX PUBLIC BROKER
 const char* mqtt_server = "broker.emqx.io";
 const int mqtt_port = 1883;
 
-// 2. KHAI BÁO TOPIC NGẮN GỌN (Khớp với PREFIX = "iot_nhom3" trong index.html)
+// 3. KHAI BÁO TOPIC NGẮN GỌN (Khớp với PREFIX = "iot_nhom3" trong index.html)
 const char* TOPIC_SENSOR     = "iot_nhom3/sensor";
 const char* TOPIC_STATUS_LED = "iot_nhom3/status/led";
 const char* TOPIC_ONLINE     = "iot_nhom3/status/online";
@@ -29,11 +39,49 @@ int soilMin   = 30;    // Độ ẩm đất dưới ngưỡng này sẽ tự b�
 float tempMax = 35.0;  // Ngưỡng cảnh báo nhiệt độ
 
 unsigned long lastReadTime = 0;
-const unsigned long readInterval = 1000;      // Đọc nội bộ I2C mỗi 1 giây
+const unsigned long readInterval = 1000; // Đọc nội bộ I2C mỗi 1 giây
 unsigned long lastReconnectTime = 0;
 
+// --- HÀM GỬI DỮ LIỆU LÊN SUPABASE ---
+void saveToSupabase(float temp, int soil) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  WiFiClientSecure secureClient;
+  secureClient.setInsecure();
+
+  HTTPClient http;
+  http.begin(secureClient, SUPABASE_URL);
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("apikey", SUPABASE_KEY);
+
+  String payload = "{\"temp\":" + String(temp, 1) +
+                   ",\"soil\":" + String(soil) + "}";
+
+  int httpCode = http.POST(payload);
+  Serial.printf("-> [DB] Supabase HTTP Code: %d | Data: %s\n", httpCode, payload.c_str());
+  http.end();
+}
+void saveControlLog(bool bat, String source) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  WiFiClientSecure secureClient;
+  secureClient.setInsecure();
+
+  HTTPClient http;
+  http.begin(secureClient, SUPABASE_CONTROL_URL);
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("apikey", SUPABASE_KEY);
+
+  String actionStr = bat ? "ON" : "OFF";
+  String payload = "{\"device_name\":\"LED\",\"action\":\"" + actionStr + "\",\"source\":\"" + source + "\"}";
+
+  int httpCode = http.POST(payload);
+  Serial.printf("-> [DB Control] HTTP Code: %d | %s (%s)\n", httpCode, actionStr.c_str(), source.c_str());
+  http.end();
+}
+
 // --- HÀM GỬI LỆNH BẬT/TẮT LED XUỐNG ARDUINO VÀ BROADCAST LÊN WEB ---
-void dieuKhienLED(bool bat, bool epGui = false) {
+void dieuKhienLED(bool bat, String source = "WEB", bool epGui = false) {
   if (!epGui && bat == ledState) return;
 
   ledState = bat;
@@ -45,6 +93,9 @@ void dieuKhienLED(bool bat, bool epGui = false) {
     client.publish(TOPIC_STATUS_LED, bat ? "1" : "0", true);
   }
   Serial.println(bat ? "-> LED: BAT (L1)" : "-> LED: TAT (L0)");
+
+  // Lưu lịch sử bật/tắt vào Supabase
+  saveControlLog(bat, source);
 }
 
 // --- HÀM CALLBACK: NHẬN LỆNH & CẤU HÌNH TỪ WEB ---
@@ -59,9 +110,9 @@ void callback(char* topic, byte* payload, unsigned int length) {
   Serial.println("Nhan MQTT [" + topicStr + "]: " + msg);
 
   if (topicStr == TOPIC_CMD_LED) {
-    if (msg == "1") dieuKhienLED(true, true);
-    else if (msg == "0") dieuKhienLED(false, true);
-  }
+  if (msg == "1") dieuKhienLED(true, "WEB", true);
+  else if (msg == "0") dieuKhienLED(false, "WEB", true);
+}
   else if (topicStr == TOPIC_CONFIG) {
     int p1 = msg.indexOf(',');
     int p2 = msg.indexOf(',', p1 + 1);
@@ -116,12 +167,12 @@ void kiemTraVaDayDuLieu() {
 
   // Kiểm tra chế độ Tự động (AUTO)
   if (autoMode) {
-    if (doAmDat < soilMin && !ledState) {
-      dieuKhienLED(true);
-    } else if (doAmDat >= soilMin && ledState) {
-      dieuKhienLED(false);
-    }
+  if (doAmDat < soilMin && !ledState) {
+    dieuKhienLED(true, "AUTO");
+  } else if (doAmDat >= soilMin && ledState) {
+    dieuKhienLED(false, "AUTO");
   }
+}
 
   // CHỈ PUBLISH KHI NHIỆT ĐỘ HOẶC ĐỘ ẨM THAY ĐỔI (TĂNG HAY GIẢM ĐỀU GỬI)
   bool coThayDoi = (!daGuiLanDau) ||
@@ -178,6 +229,12 @@ void loop() {
         lastReadTime = now;
         kiemTraVaDayDuLieu();
       }
+    }
+
+    // Lưu lịch sử lên Supabase mỗi 30 giây (sau khi đã đọc được dữ liệu đầu tiên từ Arduino)
+    if (daGuiLanDau && (lastDbSave == 0 || now - lastDbSave >= dbInterval)) {
+      lastDbSave = now;
+      saveToSupabase(lastTemp, lastSoil);
     }
   }
 }

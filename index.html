@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hệ thống IoT Nhóm 3 - MQTT</title>
-  <!-- Thư viện MQTT.js và Chart.js qua CDN -->
+  <title>Hệ thống IoT Nhóm 3 - MQTT & Supabase</title>
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: #f1f5f9; color: #1e293b; }
@@ -26,7 +26,7 @@
     .tab.active { display: block; }
 
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 16px; }
-    .card { background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+    .card { background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin-bottom: 16px; }
     .card.alert { border: 2px solid #dc2626; background: #fef2f2; }
     .card h3 { margin: 0 0 10px; font-size: 14px; color: #64748b; text-transform: uppercase; }
     .value { font-size: 36px; font-weight: 700; color: #0f172a; }
@@ -36,7 +36,6 @@
     .btn-on { background: #16a34a; color: #fff; }
     .btn-off { background: #dc2626; color: #fff; }
     .btn-primary { background: #2563eb; color: #fff; }
-    .btn-ghost { background: #e2e8f0; color: #334155; }
 
     .log-box { max-height: 220px; overflow-y: auto; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; font-family: monospace; font-size: 13px; line-height: 1.6; }
     .form-group { margin-bottom: 14px; }
@@ -44,6 +43,12 @@
     .form-group input, .form-group select { width: 100%; max-width: 320px; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; }
     .stats-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
     .stat-pill { background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px 14px; border-radius: 8px; font-size: 14px; }
+
+    .table-box { max-height: 320px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
+    table.history-table { width: 100%; border-collapse: collapse; text-align: center; font-size: 14px; }
+    table.history-table th, table.history-table td { padding: 10px 12px; border-bottom: 1px solid #e2e8f0; }
+    table.history-table th { background: #f8fafc; color: #475569; font-weight: 600; position: sticky; top: 0; }
+    table.history-table tr:hover { background: #f1f5f9; }
   </style>
 </head>
 <body>
@@ -59,11 +64,10 @@
 <nav>
   <button class="active" onclick="openTab('dashboard', this)">Dashboard</button>
   <button onclick="openTab('settings', this)">Thiết lập</button>
-  <button onclick="openTab('stats', this)">Thống kê</button>
+  <button onclick="openTab('stats', this)">Thống kê (DB)</button>
 </nav>
 
 <main>
-  <!-- TAB 1: DASHBOARD -->
   <section id="dashboard" class="tab active">
     <div class="grid">
       <div id="tempCard" class="card">
@@ -94,7 +98,6 @@
     </div>
   </section>
 
-  <!-- TAB 2: THIẾT LẬP -->
   <section id="settings" class="tab">
     <div class="card">
       <h3>Cấu hình vận hành & Ngưỡng cảnh báo</h3>
@@ -118,26 +121,66 @@
     </div>
   </section>
 
-  <!-- TAB 3: THỐNG KÊ -->
   <section id="stats" class="tab">
     <div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
-        <h3 style="margin:0;">Biểu đồ biến thiên (Lưu tạm trình duyệt)</h3>
-        <button class="btn btn-ghost" onclick="clearHistory()">Xóa lịch sử tạm</button>
+        <h3 style="margin:0;">Biểu đồ biến thiên (30 bản ghi mới nhất từ Supabase)</h3>
+        <button class="btn btn-primary" onclick="refreshAllStats()">Làm mới dữ liệu</button>
       </div>
       <div class="stats-row">
         <div class="stat-pill">Nhiệt độ Max: <strong id="maxTemp">--</strong> °C</div>
         <div class="stat-pill">Nhiệt độ Min: <strong id="minTemp">--</strong> °C</div>
         <div class="stat-pill">Nhiệt độ TB: <strong id="avgTemp">--</strong> °C</div>
-        <div class="stat-pill">Độ ẩm TB: <strong id="avgSoil">--</strong> %</div>
+        <div class="stat-pill">Độ ẩm đất TB: <strong id="avgSoil">--</strong> %</div>
       </div>
       <canvas id="sensorChart" height="110"></canvas>
+    </div>
+
+    <div class="card">
+      <h3>Bảng lịch sử cảm biến (Supabase Database)</h3>
+      <div class="table-box">
+        <table class="history-table">
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Nhiệt độ (°C)</th>
+              <th>Độ ẩm đất (%)</th>
+            </tr>
+          </thead>
+          <tbody id="historyTableBody">
+            <tr><td colspan="3">Đang tải dữ liệu từ Supabase...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Lịch sử bật / tắt LED (Supabase Database)</h3>
+      <div class="table-box">
+        <table class="history-table">
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Thiết bị</th>
+              <th>Trạng thái</th>
+              <th>Nguồn</th>
+            </tr>
+          </thead>
+          <tbody id="controlTableBody">
+            <tr><td colspan="4">Đang tải lịch sử điều khiển...</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </section>
 </main>
 
 <script>
-  // ===== 1. CẤU HÌNH TOPIC (Phải khớp với ESP32) =====
+  const SUPABASE_URL = "https://yfyhhrybongqvkkyujlm.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_Ae7uqvr5WQiK-3ZQjqhRVw_6lPDA91P";
+  const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+  // Các topic MQTT phải khớp với cấu hình trên ESP32.
   const PREFIX = "iot_nhom3";
   const TOPIC_SENSOR     = `${PREFIX}/sensor`;
   const TOPIC_STATUS_LED = `${PREFIX}/status/led`;
@@ -146,46 +189,123 @@
   const TOPIC_CONFIG     = `${PREFIX}/config`;
   const TOPIC_CMD_SYNC   = `${PREFIX}/cmd/sync`;
 
-  let currentConfig = { mode: "MANUAL", soilMin: 30, tempMax: 35 };
-  let historyData = [];
+  let activeTempMax = 35;
 
-  // Nạp lịch sử tạm từ localStorage (giữ biểu đồ khi bấm F5)
-  try {
-    historyData = JSON.parse(localStorage.getItem("iot_nhom3_history") || "[]");
-  } catch (e) { historyData = []; }
-
-  // ===== 2. KHỞI TẠO BIỂU ĐỒ CHART.JS =====
-  const ctx = document.getElementById("sensorChart").getContext("2d");
-  const chart = new Chart(ctx, {
+  const chart = new Chart(document.getElementById("sensorChart").getContext("2d"), {
     type: "line",
     data: {
       labels: [],
       datasets: [
-        { label: "Nhiệt độ (°C)", data: [], borderColor: "#ef4444", tension: 0.3 },
-        { label: "Độ ẩm đất (%)", data: [], borderColor: "#3b82f6", tension: 0.3 }
+        { label: "Nhiệt độ (°C)", data: [], borderColor: "#ef4444", backgroundColor: "rgba(239,68,68,0.1)", tension: 0.3 },
+        { label: "Độ ẩm đất (%)", data: [], borderColor: "#3b82f6", backgroundColor: "rgba(59,130,246,0.1)", tension: 0.3 }
       ]
     },
     options: { responsive: true, animation: false }
   });
 
-  function updateStatsUI() {
-    chart.data.labels = historyData.map(item => item.time);
-    chart.data.datasets[0].data = historyData.map(item => item.temp);
-    chart.data.datasets[1].data = historyData.map(item => item.soil);
-    chart.update();
+  async function loadHistoryFromSupabase() {
+    const tbody = document.getElementById("historyTableBody");
+    const { data, error } = await db
+      .from("sensor_logs")
+      .select("temp, soil, created_at")
+      .order("created_at", { ascending: false })
+      .limit(30);
 
-    if (historyData.length === 0) {
-      ["maxTemp", "minTemp", "avgTemp", "avgSoil"].forEach(id => document.getElementById(id).textContent = "--");
+    if (error) {
+      console.error("Lỗi đọc sensor_logs:", error);
+      tbody.innerHTML = `<tr><td colspan="3" style="color:#dc2626;">Lỗi kết nối Supabase! Kiểm tra URL/Key và RLS Policy.</td></tr>`;
       return;
     }
-    const temps = historyData.map(i => i.temp);
-    const soils = historyData.map(i => i.soil);
-    document.getElementById("maxTemp").textContent = Math.max(...temps).toFixed(1);
-    document.getElementById("minTemp").textContent = Math.min(...temps).toFixed(1);
-    document.getElementById("avgTemp").textContent = (temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(1);
-    document.getElementById("avgSoil").textContent = (soils.reduce((a, b) => a + b, 0) / soils.length).toFixed(0);
+
+    if (!data || data.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="3">Chưa có dữ liệu trong bảng sensor_logs.</td></tr>`;
+      ["maxTemp", "minTemp", "avgTemp", "avgSoil"].forEach(id => document.getElementById(id).textContent = "--");
+      chart.data.labels = [];
+      chart.data.datasets[0].data = [];
+      chart.data.datasets[1].data = [];
+      chart.update();
+      return;
+    }
+
+    // Đổ dữ liệu ra bảng (mới nhất ở trên cùng)
+    tbody.innerHTML = data.map(row => {
+      const timeStr = new Date(row.created_at).toLocaleString("vi-VN");
+      return `
+        <tr>
+          <td>${timeStr}</td>
+          <td>${row.temp ?? "--"}</td>
+          <td>${row.soil ?? "--"}</td>
+        </tr>
+      `;
+    }).join("");
+
+    const temps = data.map(i => Number(i.temp)).filter(v => !isNaN(v));
+    const soils = data.map(i => Number(i.soil)).filter(v => !isNaN(v));
+
+    if (temps.length > 0) {
+      document.getElementById("maxTemp").textContent = Math.max(...temps).toFixed(1);
+      document.getElementById("minTemp").textContent = Math.min(...temps).toFixed(1);
+      document.getElementById("avgTemp").textContent = (temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(1);
+    }
+    if (soils.length > 0) {
+      document.getElementById("avgSoil").textContent = (soils.reduce((a, b) => a + b, 0) / soils.length).toFixed(0);
+    }
+
+    // Vẽ biểu đồ (đảo ngược để chạy từ cũ -> mới từ trái sang phải)
+    const chartData = [...data].reverse();
+    chart.data.labels = chartData.map(item =>
+      new Date(item.created_at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    );
+    chart.data.datasets[0].data = chartData.map(item => item.temp);
+    chart.data.datasets[1].data = chartData.map(item => item.soil);
+    chart.update();
   }
-  updateStatsUI();
+
+  async function loadControlLogs() {
+    const tbody = document.getElementById("controlTableBody");
+    const { data, error } = await db
+      .from("control_logs")
+      .select("device_name, action, source, created_at")
+      .order("created_at", { ascending: false })
+      .limit(20);
+
+    if (error) {
+      console.error("Lỗi đọc control_logs:", error);
+      tbody.innerHTML = `<tr><td colspan="4" style="color:#dc2626;">Lỗi tải lịch sử điều khiển!</td></tr>`;
+      return;
+    }
+
+    if (!data || data.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="4">Chưa có lịch sử bật/tắt nào.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = data.map(row => {
+      const timeStr = new Date(row.created_at).toLocaleString("vi-VN");
+      const isOn = row.action === "ON";
+      const statusBadge = isOn
+        ? `<span style="color:#16a34a; font-weight:700;">BẬT (ON)</span>`
+        : `<span style="color:#dc2626; font-weight:700;">TẮT (OFF)</span>`;
+      const sourceText = row.source === "AUTO" ? "Tự động (AUTO)" : "Web (Thủ công)";
+
+      return `
+        <tr>
+          <td>${timeStr}</td>
+          <td>${row.device_name || "LED"}</td>
+          <td>${statusBadge}</td>
+          <td>${sourceText}</td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  function refreshAllStats() {
+    loadHistoryFromSupabase();
+    loadControlLogs();
+  }
+
+  refreshAllStats();
+  setInterval(refreshAllStats, 30000);
 
   function addLog(text) {
     const box = document.getElementById("logBox");
@@ -200,7 +320,6 @@
     esp.className = isOnline ? "badge ok" : "badge err";
   }
 
-  // ===== 3. KẾT NỐI EMQX BROKER QUA SECURE WEBSOCKET (WSS) =====
   const clientId = "web_nhom3_" + Math.random().toString(16).substring(2, 8);
   const client = mqtt.connect("wss://broker.emqx.io:8084/mqtt", { clientId });
 
@@ -221,7 +340,6 @@
     b.className = "badge err";
   });
 
-  // ===== 4. NHẬN DỮ LIỆU PUSH / BROADCAST TỪ BROKER =====
   client.on("message", (topic, message, packet) => {
     const payload = message.toString();
 
@@ -242,15 +360,17 @@
     else if (topic === TOPIC_CONFIG) {
       const parts = payload.split(",");
       if (parts.length === 3) {
-        currentConfig = { mode: parts[0], soilMin: Number(parts[1]), tempMax: Number(parts[2]) };
-        document.getElementById("cfgMode").value = currentConfig.mode;
-        document.getElementById("cfgSoilMin").value = currentConfig.soilMin;
-        document.getElementById("cfgTempMax").value = currentConfig.tempMax;
+        const mode = parts[0];
+        const soilMin = Number(parts[1]);
+        activeTempMax = Number(parts[2]);
+        document.getElementById("cfgMode").value = mode;
+        document.getElementById("cfgSoilMin").value = soilMin;
+        document.getElementById("cfgTempMax").value = activeTempMax;
         document.getElementById("modeNote").textContent =
-          currentConfig.mode === "AUTO"
-            ? `Chế độ: Tự động (Bật khi ẩm < ${currentConfig.soilMin}%)`
+          mode === "AUTO"
+            ? `Chế độ: Tự động (Bật khi ẩm < ${soilMin}%)`
             : "Chế độ: Thủ công (MANUAL)";
-        addLog(`Đồng bộ thiết lập: ${currentConfig.mode}, ẨmMin=${currentConfig.soilMin}%, NhiệtMax=${currentConfig.tempMax}°C`);
+        addLog(`Đồng bộ thiết lập: ${mode}, ẨmMin=${soilMin}%, NhiệtMax=${activeTempMax}°C`);
       }
     }
 
@@ -261,30 +381,21 @@
         document.getElementById("tempVal").textContent = data.temp;
         document.getElementById("soilVal").textContent = data.soil;
 
-        // Cảnh báo vượt ngưỡng nhiệt độ
         const tempCard = document.getElementById("tempCard");
         const tempWarn = document.getElementById("tempWarn");
-        if (data.temp >= currentConfig.tempMax) {
+        if (data.temp >= activeTempMax) {
           tempCard.classList.add("alert");
-          tempWarn.textContent = `CẢNH BÁO: Vượt ngưỡng ${currentConfig.tempMax}°C!`;
+          tempWarn.textContent = `CẢNH BÁO: Vượt ngưỡng ${activeTempMax}°C!`;
         } else {
           tempCard.classList.remove("alert");
           tempWarn.textContent = "Trạng thái: Bình thường";
         }
 
-        // Lưu vào mảng thống kê (tối đa 30 điểm gần nhất)
-        const timeStr = new Date().toLocaleTimeString("vi-VN");
-        historyData.push({ time: timeStr, temp: Number(data.temp), soil: Number(data.soil) });
-        if (historyData.length > 30) historyData.shift();
-        localStorage.setItem("iot_nhom3_history", JSON.stringify(historyData));
-        updateStatsUI();
-
         addLog(`Nhận dữ liệu mới -> Nhiệt độ: ${data.temp}°C | Độ ẩm đất: ${data.soil}%`);
-      } catch (e) {}
+      } catch {}
     }
   });
 
-  // ===== 5. GỬI LỆNH & CẤU HÌNH TỪ GIAO DIỆN =====
   function sendLedCmd(val) {
     client.publish(TOPIC_CMD_LED, val);
   }
@@ -295,15 +406,8 @@
     const tempMax = document.getElementById("cfgTempMax").value;
     const payload = `${mode},${soilMin},${tempMax}`;
 
-    // Gửi kèm retain: true để Broker giữ cấu hình khi chưa có Database
     client.publish(TOPIC_CONFIG, payload, { retain: true });
     document.getElementById("cfgMsg").textContent = "Đã gửi và đồng bộ thiết lập lên Broker!";
-  }
-
-  function clearHistory() {
-    historyData = [];
-    localStorage.removeItem("iot_nhom3_history");
-    updateStatsUI();
   }
 
   function openTab(id, btn) {
@@ -311,6 +415,10 @@
     document.querySelectorAll("nav button").forEach(b => b.classList.remove("active"));
     document.getElementById(id).classList.add("active");
     btn.classList.add("active");
+
+    if (id === "stats") {
+      refreshAllStats();
+    }
   }
 </script>
 </body>
